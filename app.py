@@ -12,6 +12,9 @@ st.caption("Sistema de análisis cuantitativo + razonamiento macroeconómico en 
 
 with st.sidebar:
     st.header("⚙️ Configuración")
+    clave_guardada = st.secrets.get("GROQ_API_KEY", "") if hasattr(st, "secrets") else ""
+    clave_usuario = st.text_input("Tu clave de Groq (gsk_...):", value=clave_guardada, type="password")
+    
     activo = st.selectbox(
         "Selecciona el activo:",
         ["GC=F (Oro)", "BTC-USD (Bitcoin)", "^GSPC (S&P 500)", "EURUSD=X (Euro/Dólar)"]
@@ -21,11 +24,11 @@ with st.sidebar:
     ejecutar = st.button("🚀 Analizar Mercado Ahora", use_container_width=True)
 
 if ejecutar:
-    if "GROQ_API_KEY" not in st.secrets:
-        st.error("⚠️ Falta configurar GROQ_API_KEY en los Secretos de Streamlit.")
+    if not clave_usuario.strip():
+        st.warning("⚠️ Pega tu clave de Groq (empieza por gsk_...) en la barra izquierda antes de analizar.")
         st.stop()
 
-    cliente_ia = Groq(api_key=st.secrets["GROQ_API_KEY"].strip())
+    cliente_ia = Groq(api_key=clave_usuario.strip())
 
     with st.spinner(f"Descargando precios y leyendo noticias de {nombre_busqueda}..."):
         # 1. MÓDULO DE NOTICIAS
