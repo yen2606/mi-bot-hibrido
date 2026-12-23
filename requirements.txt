@@ -1,0 +1,6 @@
+streamlit
+google-genai
+gnews
+yfinance
+pandas
+plotly
