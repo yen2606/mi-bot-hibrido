@@ -25,7 +25,8 @@ if ejecutar:
         st.error("⚠️ Falta configurar GEMINI_API_KEY en los Secretos de Streamlit.")
         st.stop()
 
-    cliente_gemini = genai.Client(api_key=st.secrets["GEMINI_API_KEY"])
+    clave = st.secrets["GEMINI_API_KEY"].strip()
+    cliente_gemini = genai.Client(api_key=clave, vertexai=clave.startswith("AQ."))
 
     with st.spinner(f"Descargando precios y leyendo noticias de {nombre_busqueda}..."):
         # 1. MÓDULO DE NOTICIAS
@@ -50,10 +51,21 @@ if ejecutar:
         PUNTAJE: [un número decimal entre -1.00 (muy bajista) y +1.00 (muy alcista)]
         RAZON: [una frase corta en español explicando el porqué]
         """
-        respuesta_ia = cliente_gemini.models.generate_content(
-            model="gemini-2.5-flash",
-            contents=prompt
-        ).text
+        respuesta_ia = None
+        ultimo_error = ""
+        for modelo_nombre in ["gemini-2.5-flash", "gemini-2.0-flash"]:
+            try:
+                respuesta_ia = cliente_gemini.models.generate_content(
+                    model=modelo_nombre,
+                    contents=prompt
+                ).text
+                break
+            except Exception as e:
+                ultimo_error = str(e)
+
+        if not respuesta_ia:
+            st.error(f"Error de conexión con Gemini: {ultimo_error}")
+            st.stop()
 
         coincidencia = re.search(r"PUNTAJE:\s*([-+]?\d*\.\d+|\d+)", respuesta_ia)
         sentimiento = float(coincidencia.group(1)) if coincidencia else 0.0
