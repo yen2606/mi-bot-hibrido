@@ -1,5 +1,5 @@
 import streamlit as st
-from google import genai
+from groq import Groq
 from gnews import GNews
 import yfinance as yf
 import pandas as pd
@@ -7,7 +7,7 @@ import plotly.graph_objects as go
 import re
 
 st.set_page_config(page_title="Bot Híbrido IA", page_icon="📈", layout="wide")
-st.title("📈 Bot Híbrido de Trading con Gemini IA")
+st.title("📈 Bot Híbrido de Trading con IA")
 st.caption("Sistema de análisis cuantitativo + razonamiento macroeconómico en tiempo real")
 
 with st.sidebar:
@@ -21,12 +21,11 @@ with st.sidebar:
     ejecutar = st.button("🚀 Analizar Mercado Ahora", use_container_width=True)
 
 if ejecutar:
-    if "GEMINI_API_KEY" not in st.secrets:
-        st.error("⚠️ Falta configurar GEMINI_API_KEY en los Secretos de Streamlit.")
+    if "GROQ_API_KEY" not in st.secrets:
+        st.error("⚠️ Falta configurar GROQ_API_KEY en los Secretos de Streamlit.")
         st.stop()
 
-    clave = st.secrets["GEMINI_API_KEY"].strip()
-    cliente_gemini = genai.Client(api_key=clave, vertexai=clave.startswith("AQ."))
+    cliente_ia = Groq(api_key=st.secrets["GROQ_API_KEY"].strip())
 
     with st.spinner(f"Descargando precios y leyendo noticias de {nombre_busqueda}..."):
         # 1. MÓDULO DE NOTICIAS
@@ -41,7 +40,7 @@ if ejecutar:
                 titulares_texto += f"{i}. {titulo}\n"
                 lista_titulares.append(titulo)
 
-        # 2. MÓDULO IA (GEMINI)
+        # 2. MÓDULO IA
         prompt = f"""
         Actúa como un analista cuantitativo experto en {nombre_busqueda} ({simbolo}).
         Analiza el impacto económico real de estos titulares recientes:
@@ -51,21 +50,11 @@ if ejecutar:
         PUNTAJE: [un número decimal entre -1.00 (muy bajista) y +1.00 (muy alcista)]
         RAZON: [una frase corta en español explicando el porqué]
         """
-        respuesta_ia = None
-        ultimo_error = ""
-        for modelo_nombre in ["gemini-2.5-flash", "gemini-2.0-flash"]:
-            try:
-                respuesta_ia = cliente_gemini.models.generate_content(
-                    model=modelo_nombre,
-                    contents=prompt
-                ).text
-                break
-            except Exception as e:
-                ultimo_error = str(e)
-
-        if not respuesta_ia:
-            st.error(f"Error de conexión con Gemini: {ultimo_error}")
-            st.stop()
+        chat = cliente_ia.chat.completions.create(
+            messages=[{"role": "user", "content": prompt}],
+            model="llama-3.3-70b-versatile",
+        )
+        respuesta_ia = chat.choices[0].message.content
 
         coincidencia = re.search(r"PUNTAJE:\s*([-+]?\d*\.\d+|\d+)", respuesta_ia)
         sentimiento = float(coincidencia.group(1)) if coincidencia else 0.0
@@ -88,9 +77,9 @@ if ejecutar:
     col1, col2, col3 = st.columns(3)
     col1.metric("Precio Actual", f"${precio:,.2f} USD")
     col2.metric("Tendencia Matemática", "ALCISTA 📈" if alcista else "BAJISTA 📉")
-    col3.metric("Sentimiento Gemini IA", f"{sentimiento:+.2f}")
+    col3.metric("Sentimiento IA", f"{sentimiento:+.2f}")
 
-    st.info(f"**Análisis de Gemini:** {razon}")
+    st.info(f"**Análisis de la IA:** {razon}")
 
     # GUARDIÁN DE RIESGO Y DECISIÓN
     if alcista and sentimiento > 0.15:
