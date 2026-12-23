@@ -43,7 +43,13 @@ if ejecutar:
                 titulares_texto += f"{i}. {titulo}\n"
                 lista_titulares.append(titulo)
 
-        # 2. MÓDULO IA
+        # 2. DETECTAR AUTOMÁTICAMENTE EL MEJOR MODELO ACTIVO EN GROQ
+        modelos_disponibles = [
+            m.id for m in cliente_ia.models.list().data
+            if "whisper" not in m.id.lower() and "guard" not in m.id.lower()
+        ]
+        modelo_elegido = modelos_disponibles[0] if modelos_disponibles else "llama-3.1-8b-instant"
+
         prompt = f"""
         Actúa como un analista cuantitativo experto en {nombre_busqueda} ({simbolo}).
         Analiza el impacto económico real de estos titulares recientes:
@@ -55,7 +61,7 @@ if ejecutar:
         """
         chat = cliente_ia.chat.completions.create(
             messages=[{"role": "user", "content": prompt}],
-            model="llama-3.3-70b-versatile",
+            model=modelo_elegido,
         )
         respuesta_ia = chat.choices[0].message.content
 
@@ -82,7 +88,7 @@ if ejecutar:
     col2.metric("Tendencia Matemática", "ALCISTA 📈" if alcista else "BAJISTA 📉")
     col3.metric("Sentimiento IA", f"{sentimiento:+.2f}")
 
-    st.info(f"**Análisis de la IA:** {razon}")
+    st.info(f"**Análisis de la IA ({modelo_elegido}):** {razon}")
 
     # GUARDIÁN DE RIESGO Y DECISIÓN
     if alcista and sentimiento > 0.15:
