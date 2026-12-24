@@ -242,10 +242,8 @@ if ejecutar_manual or modo_vivo:
     )
     st.plotly_chart(fig, use_container_width=True)
 
-       with st.expander("📰 Ver titulares de hoy analizados por la IA"):
+    with st.expander("📰 Ver titulares de hoy analizados por la IA"):
         for t in lista_titulares:
             st.write(f"- {t}")
 
     if modo_vivo:
-        time.sleep(120)
-        st.rerun()
