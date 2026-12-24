@@ -32,7 +32,7 @@ if ejecutar:
 
     with st.spinner(f"Descargando precios y leyendo noticias de {nombre_busqueda}..."):
         # 1. MÓDULO DE NOTICIAS
-        gn = GNews(language='en', country='US', max_results=5)
+        gn = GNews(language='en', country='US', period='1d', max_results=5)
         noticias = gn.get_news(f"{nombre_busqueda} price market")
 
         titulares_texto = ""
