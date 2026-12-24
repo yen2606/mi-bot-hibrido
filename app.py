@@ -8,6 +8,7 @@ from plotly.subplots import make_subplots
 import re
 import time
 from datetime import datetime
+from zoneinfo import ZoneInfo
 
 st.set_page_config(page_title="Bot Híbrido IA en Vivo", page_icon="📈", layout="wide")
 st.title("📈 Bot Híbrido de Trading Automático (IA + RSI)")
@@ -28,7 +29,7 @@ with st.sidebar:
     )
     
     st.divider()
-    modo_vivo = st.toggle("🔄 Auto-actualizar cada 5 min", value=False)
+    modo_vivo = st.toggle("🔄 Auto-actualizar cada 2 min", value=False)
     ejecutar_manual = st.button("🚀 Analizar Ahora", use_container_width=True)
 
 simbolo = activo.split(" ")[0]
@@ -89,15 +90,24 @@ def obtener_sentimiento_ia(api_key, nombre, sim):
 
     return modelo_usado, sentimiento, razon, lista_titulares
 
+# Descarga fresca de precios sin caché vieja
+def descargar_velas_frescas(sim, interv):
+    periodo = "2d" if interv in ["5m", "15m"] else ("1mo" if interv == "1h" else "6mo")
+    ticker = yf.Ticker(sim)
+    df = ticker.history(period=periodo, interval=interv, auto_adjust=True)
+    if isinstance(df.columns, pd.MultiIndex):
+        df.columns = df.columns.get_level_values(0)
+    return df
+
 def mostrar_boton_senal(tipo, titulo, subtitulo, detalles=""):
     if tipo == "COMPRA":
-        bg_color = "#0066FF"  # Azul intenso para Compra
+        bg_color = "#0066FF"
         text_color = "#FFFFFF"
     elif tipo == "VENTA":
-        bg_color = "#00A859"  # Verde para Venta
+        bg_color = "#00A859"
         text_color = "#FFFFFF"
     else:
-        bg_color = "#FFC107"  # Amarillo para Esperar
+        bg_color = "#FFC107"
         text_color = "#111111"
 
     st.markdown(
@@ -124,11 +134,10 @@ if ejecutar_manual or modo_vivo:
         st.warning("⚠️ Pega tu clave de Groq (empieza por gsk_...) en la barra izquierda.")
         st.stop()
 
-    hora_actual = datetime.now().strftime("%H:%M:%S")
-    if modo_vivo:
-        st.caption(f"🟢 **Monitor en vivo activo** | Última actualización: `{hora_actual}` (Próxima en 5 min)")
+    hora_rd = datetime.now(ZoneInfo("America/Santo_Domingo")).strftime("%I:%M:%S %p")
+    st.caption(f"🕒 **Última lectura:** `{hora_rd}` (Hora RD) | {'🔄 Modo auto-actualización activo (cada 2 min)' if modo_vivo else 'Modo manual'}")
 
-    with st.spinner(f"Actualizando velas de {intervalo} y verificando señales..."):
+    with st.spinner(f"Descargando velas frescas de {intervalo}..."):
         modelo_usado, sentimiento, razon, lista_titulares = obtener_sentimiento_ia(
             clave_usuario.strip(), nombre_busqueda, simbolo
         )
@@ -136,10 +145,10 @@ if ejecutar_manual or modo_vivo:
             st.error("⚠️ No se pudo conectar con los modelos de Groq. Revisa tu clave.")
             st.stop()
 
-        periodo = "2d" if intervalo in ["5m", "15m"] else ("1mo" if intervalo == "1h" else "6mo")
-        df = yf.download(simbolo, period=periodo, interval=intervalo, progress=False, auto_adjust=True)
-        if isinstance(df.columns, pd.MultiIndex):
-            df.columns = df.columns.get_level_values(0)
+        df = descargar_velas_frescas(simbolo, intervalo)
+        if df.empty:
+            st.error("⚠️ No se recibieron datos de velas en este momento.")
+            st.stop()
 
         df['Media_Rapida'] = df['Close'].rolling(9).mean()
         df['Media_Lenta'] = df['Close'].rolling(21).mean()
@@ -156,7 +165,6 @@ if ejecutar_manual or modo_vivo:
 
         df_grafico = df.tail(80)
 
-    # TARJETAS DE MÉTRICAS
     col1, col2, col3, col4 = st.columns(4)
     col1.metric("Precio Actual", f"${precio:,.2f} USD")
     col2.metric(f"Tendencia ({intervalo})", "ALCISTA 📈" if alcista else "BAJISTA 📉")
@@ -165,7 +173,6 @@ if ejecutar_manual or modo_vivo:
 
     st.info(f"**Análisis de la IA ({modelo_usado}):** {razon}")
 
-    # BOTONES VISUALES DE SEÑAL (AZUL = COMPRA, VERDE = VENTA, AMARILLO = ESPERAR)
     riesgo = 0.0025 if intervalo in ["5m", "15m", "1h"] else 0.015
     beneficio = riesgo * 2
 
@@ -190,7 +197,7 @@ if ejecutar_manual or modo_vivo:
             mostrar_boton_senal(
                 "ESPERAR",
                 "⏳ ESPERAR (SOBREVENTA)",
-                f"Tendencia y noticias bajistas, pero el RSI ({rsi_actual:.1f}) está muy bajo. Riesgo de rebote."
+                f"Tendencia y noticias bajistas, pero el RSI ({rsi_actual:.1f}) está sobrevendido. Riesgo de rebote."
             )
         else:
             sl = precio * (1 + riesgo)
@@ -208,7 +215,6 @@ if ejecutar_manual or modo_vivo:
             "Se requiere alineación entre la tendencia matemática y un sentimiento fuerte (±0.30)."
         )
 
-    # GRÁFICO INTERACTIVO DOBLE (VELAS + RSI)
     fig = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.08, row_heights=[0.7, 0.3])
 
     fig.add_trace(go.Candlestick(
@@ -238,5 +244,5 @@ if ejecutar_manual or modo_vivo:
             st.write(f"- {t}")
 
     if modo_vivo:
-        time.sleep(300)
+        time.sleep(120)
         st.rerun()
