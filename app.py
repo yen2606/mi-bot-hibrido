@@ -247,3 +247,5 @@ if ejecutar_manual or modo_vivo:
             st.write(f"- {t}")
 
     if modo_vivo:
+        time.sleep(120)
+        st.rerun()
