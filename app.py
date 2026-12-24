@@ -6,10 +6,12 @@ import pandas as pd
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 import re
+import time
+from datetime import datetime
 
-st.set_page_config(page_title="Bot Híbrido IA", page_icon="📈", layout="wide")
-st.title("📈 Bot Híbrido de Trading con IA + RSI")
-st.caption("Sistema cuantitativo estricto: Tendencia + Sentimiento IA (±0.30) + Filtro RSI")
+st.set_page_config(page_title="Bot Híbrido IA en Vivo", page_icon="📈", layout="wide")
+st.title("📈 Bot Híbrido de Trading Automático (IA + RSI)")
+st.caption("Monitor en vivo: Tendencia + Sentimiento IA (±0.30) + Filtro RSI + Gestión 1:2")
 
 with st.sidebar:
     st.header("⚙️ Configuración")
@@ -24,72 +26,116 @@ with st.sidebar:
         "Temporalidad del gráfico:",
         ["5m (Intradía 5 min)", "15m (Intradía 15 min)", "1h (1 Hora)", "1d (Diario 6 Meses)"]
     )
-    simbolo = activo.split(" ")[0]
-    nombre_busqueda = activo.split("(")[1].replace(")", "")
-    intervalo = temporalidad.split(" ")[0]
-    ejecutar = st.button("🚀 Analizar Mercado Ahora", use_container_width=True)
+    
+    st.divider()
+    modo_vivo = st.toggle("🔄 Auto-actualizar cada 5 min", value=False)
+    ejecutar_manual = st.button("🚀 Analizar Ahora", use_container_width=True)
 
-if ejecutar:
+simbolo = activo.split(" ")[0]
+nombre_busqueda = activo.split("(")[1].replace(")", "")
+intervalo = temporalidad.split(" ")[0]
+
+@st.cache_data(ttl=900, show_spinner=False)
+def obtener_sentimiento_ia(api_key, nombre, sim):
+    cliente_ia = Groq(api_key=api_key)
+    gn = GNews(language='en', country='US', period='1d', max_results=5)
+    noticias = gn.get_news(f"{nombre} price market")
+
+    titulares_texto = ""
+    lista_titulares = []
+    for i, item in enumerate(noticias, 1):
+        titulo = item.get('title', '')
+        if titulo:
+            titulares_texto += f"{i}. {titulo}\n"
+            lista_titulares.append(titulo)
+
+    prompt = f"""
+    Actúa como un analista cuantitativo experto en {nombre} ({sim}).
+    Analiza el impacto económico real de estos titulares de hoy:
+    {titulares_texto}
+
+    Responde ÚNICAMENTE con dos líneas exactas:
+    PUNTAJE: [un número decimal entre -1.00 (muy bajista) y +1.00 (muy alcista)]
+    RAZON: [una frase corta en español explicando el porqué]
+    """
+    modelos_candidatos = [
+        m.id for m in cliente_ia.models.list().data
+        if any(p in m.id.lower() for p in ["llama", "qwen", "gemma", "deepseek", "mixtral", "gpt"])
+        and "guard" not in m.id.lower() and "whisper" not in m.id.lower()
+    ]
+
+    respuesta_ia = None
+    modelo_usado = ""
+    for mod in modelos_candidatos:
+        try:
+            chat = cliente_ia.chat.completions.create(
+                messages=[{"role": "user", "content": prompt}],
+                model=mod,
+            )
+            respuesta_ia = chat.choices[0].message.content
+            modelo_usado = mod
+            break
+        except Exception:
+            continue
+
+    if not respuesta_ia:
+        return None, 0.0, "Error de conexión con Groq", []
+
+    coincidencia = re.search(r"PUNTAJE:\s*([-+]?\d*\.\d+|\d+)", respuesta_ia)
+    sentimiento = float(coincidencia.group(1)) if coincidencia else 0.0
+
+    razon_match = re.search(r"RAZON:\s*(.*)", respuesta_ia)
+    razon = razon_match.group(1) if razon_match else respuesta_ia
+
+    return modelo_usado, sentimiento, razon, lista_titulares
+
+def mostrar_boton_senal(tipo, titulo, subtitulo, detalles=""):
+    if tipo == "COMPRA":
+        bg_color = "#0066FF"  # Azul intenso para Compra
+        text_color = "#FFFFFF"
+    elif tipo == "VENTA":
+        bg_color = "#00A859"  # Verde para Venta
+        text_color = "#FFFFFF"
+    else:
+        bg_color = "#FFC107"  # Amarillo para Esperar
+        text_color = "#111111"
+
+    st.markdown(
+        f"""
+        <div style="
+            background-color: {bg_color};
+            color: {text_color};
+            padding: 20px 25px;
+            border-radius: 12px;
+            text-align: center;
+            box-shadow: 0 4px 12px rgba(0,0,0,0.15);
+            margin: 15px 0;
+        ">
+            <div style="font-size: 26px; font-weight: 800; letter-spacing: 0.5px;">{titulo}</div>
+            <div style="font-size: 16px; margin-top: 6px; font-weight: 500;">{subtitulo}</div>
+            <div style="font-size: 15px; margin-top: 10px; font-weight: 700;">{detalles}</div>
+        </div>
+        """,
+        unsafe_allow_html=True
+    )
+
+if ejecutar_manual or modo_vivo:
     if not clave_usuario.strip():
-        st.warning("⚠️ Pega tu clave de Groq (empieza por gsk_...) en la barra izquierda antes de analizar.")
+        st.warning("⚠️ Pega tu clave de Groq (empieza por gsk_...) en la barra izquierda.")
         st.stop()
 
-    cliente_ia = Groq(api_key=clave_usuario.strip())
+    hora_actual = datetime.now().strftime("%H:%M:%S")
+    if modo_vivo:
+        st.caption(f"🟢 **Monitor en vivo activo** | Última actualización: `{hora_actual}` (Próxima en 5 min)")
 
-    with st.spinner(f"Analizando velas de {intervalo}, RSI y noticias de {nombre_busqueda}..."):
-        # 1. MÓDULO DE NOTICIAS (Últimas 24 horas)
-        gn = GNews(language='en', country='US', period='1d', max_results=5)
-        noticias = gn.get_news(f"{nombre_busqueda} price market")
-
-        titulares_texto = ""
-        lista_titulares = []
-        for i, item in enumerate(noticias, 1):
-            titulo = item.get('title', '')
-            if titulo:
-                titulares_texto += f"{i}. {titulo}\n"
-                lista_titulares.append(titulo)
-
-        # 2. MÓDULO IA
-        prompt = f"""
-        Actúa como un analista cuantitativo experto en {nombre_busqueda} ({simbolo}).
-        Analiza el impacto económico real de estos titulares de hoy:
-        {titulares_texto}
-
-        Responde ÚNICAMENTE con dos líneas exactas:
-        PUNTAJE: [un número decimal entre -1.00 (muy bajista) y +1.00 (muy alcista)]
-        RAZON: [una frase corta en español explicando el porqué]
-        """
-        modelos_candidatos = [
-            m.id for m in cliente_ia.models.list().data
-            if any(p in m.id.lower() for p in ["llama", "qwen", "gemma", "deepseek", "mixtral", "gpt"])
-            and "guard" not in m.id.lower() and "whisper" not in m.id.lower()
-        ]
-
-        respuesta_ia = None
-        modelo_usado = ""
-        for mod in modelos_candidatos:
-            try:
-                chat = cliente_ia.chat.completions.create(
-                    messages=[{"role": "user", "content": prompt}],
-                    model=mod,
-                )
-                respuesta_ia = chat.choices[0].message.content
-                modelo_usado = mod
-                break
-            except Exception:
-                continue
-
-        if not respuesta_ia:
-            st.error("⚠️ Ningún modelo respondió en Groq. Intenta de nuevo en unos segundos.")
+    with st.spinner(f"Actualizando velas de {intervalo} y verificando señales..."):
+        modelo_usado, sentimiento, razon, lista_titulares = obtener_sentimiento_ia(
+            clave_usuario.strip(), nombre_busqueda, simbolo
+        )
+        if not modelo_usado:
+            st.error("⚠️ No se pudo conectar con los modelos de Groq. Revisa tu clave.")
             st.stop()
 
-        coincidencia = re.search(r"PUNTAJE:\s*([-+]?\d*\.\d+|\d+)", respuesta_ia)
-        sentimiento = float(coincidencia.group(1)) if coincidencia else 0.0
-
-        razon_match = re.search(r"RAZON:\s*(.*)", respuesta_ia)
-        razon = razon_match.group(1) if razon_match else respuesta_ia
-
-        # 3. MÓDULO MATEMÁTICO (MEDIAS + RSI 14)
         periodo = "2d" if intervalo in ["5m", "15m"] else ("1mo" if intervalo == "1h" else "6mo")
         df = yf.download(simbolo, period=periodo, interval=intervalo, progress=False, auto_adjust=True)
         if isinstance(df.columns, pd.MultiIndex):
@@ -98,7 +144,6 @@ if ejecutar:
         df['Media_Rapida'] = df['Close'].rolling(9).mean()
         df['Media_Lenta'] = df['Close'].rolling(21).mean()
 
-        # Cálculo del RSI (14 periodos)
         delta = df['Close'].diff()
         ganancia = (delta.where(delta > 0, 0)).rolling(window=14).mean()
         perdida = (-delta.where(delta < 0, 0)).rolling(window=14).mean()
@@ -111,7 +156,7 @@ if ejecutar:
 
         df_grafico = df.tail(80)
 
-    # MOSTRAR RESULTADOS EN PANTALLA (4 TARJETAS)
+    # TARJETAS DE MÉTRICAS
     col1, col2, col3, col4 = st.columns(4)
     col1.metric("Precio Actual", f"${precio:,.2f} USD")
     col2.metric(f"Tendencia ({intervalo})", "ALCISTA 📈" if alcista else "BAJISTA 📉")
@@ -120,21 +165,48 @@ if ejecutar:
 
     st.info(f"**Análisis de la IA ({modelo_usado}):** {razon}")
 
-    # GUARDIÁN DE RIESGO ESTRICTO (±0.30 + FILTRO RSI)
+    # BOTONES VISUALES DE SEÑAL (AZUL = COMPRA, VERDE = VENTA, AMARILLO = ESPERAR)
     riesgo = 0.0025 if intervalo in ["5m", "15m", "1h"] else 0.015
+    beneficio = riesgo * 2
 
     if alcista and sentimiento >= 0.30:
         if rsi_actual >= 70:
-            st.warning(f"⚠️ **ESPERAR (Sobrecompra):** Tendencia y noticias alcistas, pero el RSI ({rsi_actual:.1f}) está muy alto. Espera un retroceso.")
+            mostrar_boton_senal(
+                "ESPERAR",
+                "⏳ ESPERAR (SOBRECOMPRA)",
+                f"Tendencia y noticias alcistas, pero el RSI ({rsi_actual:.1f}) está muy alto. Espera un retroceso."
+            )
         else:
-            st.success(f"✅ **DECISIÓN: SEÑAL DE COMPRA CONFIRMADA** | Stop-Loss Guardián ({riesgo*100:.2f}%): **${precio * (1 - riesgo):,.2f} USD**")
+            sl = precio * (1 - riesgo)
+            tp = precio * (1 + beneficio)
+            mostrar_boton_senal(
+                "COMPRA",
+                "🔵 ENTRAR A COMPRAR (LONG)",
+                "Tendencia alcista + Sentimiento positivo + RSI saludable",
+                f"Entrada: ${precio:,.2f}  |  Stop-Loss: ${sl:,.2f}  |  Take-Profit: ${tp:,.2f}"
+            )
     elif not alcista and sentimiento <= -0.30:
         if rsi_actual <= 30:
-            st.warning(f"⚠️ **ESPERAR (Sobreventa):** Tendencia y noticias bajistas, pero el RSI ({rsi_actual:.1f}) está muy bajo. Riesgo de rebote.")
+            mostrar_boton_senal(
+                "ESPERAR",
+                "⏳ ESPERAR (SOBREVENTA)",
+                f"Tendencia y noticias bajistas, pero el RSI ({rsi_actual:.1f}) está muy bajo. Riesgo de rebote."
+            )
         else:
-            st.error(f"🔻 **DECISIÓN: SEÑAL DE VENTA CONFIRMADA** | Stop-Loss Guardián ({riesgo*100:.2f}%): **${precio * (1 + riesgo):,.2f} USD**")
+            sl = precio * (1 + riesgo)
+            tp = precio * (1 - beneficio)
+            mostrar_boton_senal(
+                "VENTA",
+                "🟢 ENTRAR A VENDER (SHORT)",
+                "Tendencia bajista + Sentimiento negativo + RSI saludable",
+                f"Entrada: ${precio:,.2f}  |  Stop-Loss: ${sl:,.2f}  |  Take-Profit: ${tp:,.2f}"
+            )
     else:
-        st.warning("⏳ **DECISIÓN: ESPERAR** (Se requiere sentimiento fuerte ≥ +0.30 o ≤ -0.30 alineado con la tendencia)")
+        mostrar_boton_senal(
+            "ESPERAR",
+            "🟡 ESPERAR — SIN SEÑAL CLARA",
+            "Se requiere alineación entre la tendencia matemática y un sentimiento fuerte (±0.30)."
+        )
 
     # GRÁFICO INTERACTIVO DOBLE (VELAS + RSI)
     fig = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.08, row_heights=[0.7, 0.3])
@@ -148,13 +220,12 @@ if ejecutar:
     fig.add_trace(go.Scatter(x=df_grafico.index, y=df_grafico['Media_Rapida'], name="EMA 9", line=dict(color='#2ca02c', width=1.5)), row=1, col=1)
     fig.add_trace(go.Scatter(x=df_grafico.index, y=df_grafico['Media_Lenta'], name="EMA 21", line=dict(color='#ff7f0e', width=1.5)), row=1, col=1)
 
-    # Panel inferior: RSI
     fig.add_trace(go.Scatter(x=df_grafico.index, y=df_grafico['RSI'], name="RSI (14)", line=dict(color='#9467bd', width=2)), row=2, col=1)
     fig.add_hline(y=70, line_dash="dash", line_color="red", row=2, col=1)
     fig.add_hline(y=30, line_dash="dash", line_color="green", row=2, col=1)
 
     fig.update_layout(
-        title=f"Gráfico Intradía ({intervalo}) + RSI - {activo}",
+        title=f"Gráfico en Vivo ({intervalo}) + RSI - {activo}",
         yaxis_title="Precio (USD)",
         yaxis2_title="RSI",
         xaxis_rangeslider_visible=False,
@@ -165,3 +236,7 @@ if ejecutar:
     with st.expander("📰 Ver titulares de hoy analizados por la IA"):
         for t in lista_titulares:
             st.write(f"- {t}")
+
+    if modo_vivo:
+        time.sleep(300)
+        st.rerun()
