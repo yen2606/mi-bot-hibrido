@@ -67,9 +67,10 @@ def analizar_ia(api_key, nombre_activo, simbolo_activo):
             m.id for m in ia.models.list().data
             if not any(x in m.id.lower() for x in excluidos)
         ]
+        # Priorizar Llama si existe, o usar el primer modelo de chat disponible
         modelo_elegido = next(
-            (m for m in disponibles if "llama-3.3" in m.lower() or "llama-3.1" in m.lower()),
-            next((m for m in disponibles if "llama" in m.lower() or "gemma" in m.lower()), disponibles[0])
+            (m for m in disponibles if "llama" in m.lower()),
+            disponibles[0]
         )
 
         gn = GNews(language="en", country="US", period="1d", max_results=8)
@@ -98,11 +99,14 @@ Responde ÚNICAMENTE con un objeto JSON válido, sin texto adicional:
             model=modelo_elegido,
             messages=[{"role": "user", "content": prompt}],
             temperature=0.1,
-            max_tokens=150
+            max_tokens=1000
         )
 
         contenido = respuesta.choices[0].message.content.strip()
-        match = re.search(r"\{.*\}", contenido, re.DOTALL)
+        # Eliminar bloques de razonamiento <think>...</think> si el modelo los genera
+        contenido_limpio = re.sub(r"<think>.*?</think>", "", contenido, flags=re.DOTALL).strip()
+
+        match = re.search(r"\{.*\}", contenido_limpio, re.DOTALL)
         if match:
             datos = json.loads(match.group())
             return (
@@ -112,7 +116,7 @@ Responde ÚNICAMENTE con un objeto JSON válido, sin texto adicional:
                 titulares
             )
 
-        return modelo_elegido, 0.0, "No se pudo interpretar el JSON de IA.", titulares
+        return modelo_elegido, 0.0, f"Respuesta sin JSON: {contenido_limpio[:80]}", titulares
 
     except Exception as e:
         return "Error IA", 0.0, f"Aviso API Groq: {str(e)[:100]}", []
