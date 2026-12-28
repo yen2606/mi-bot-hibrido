@@ -1,7 +1,7 @@
-streamlit
-groq
-gnews
-twelvedata
-requests
+streamlit>=1.40
 pandas
 plotly
+twelvedata
+gnews
+groq
+tzdata
