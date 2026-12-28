@@ -2,7 +2,7 @@ import time
 import json
 import re
 from datetime import datetime
-import pytz
+from zoneinfo import ZoneInfo
 import pandas as pd
 import numpy as np
 import streamlit as st
@@ -156,7 +156,7 @@ def obtener_datos_mercado(api_key, simbolo_activo, tf):
 # ==========================================
 # 5. INTERFAZ PRINCIPAL
 # ==========================================
-rd_tz = pytz.timezone("America/Santo_Domingo")
+rd_tz = ZoneInfo("America/Santo_Domingo")
 hora_rd = datetime.now(rd_tz).strftime("%I:%M:%S %p")
 
 st.title(f"📈 Bot Híbrido en Tiempo Real ({simbolo} Spot + IA)")
