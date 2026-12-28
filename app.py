@@ -1,125 +1,254 @@
-import streamlit as st
-from groq import Groq
-from gnews import GNews
-from twelvedata import TDClient
+import time
+import json
+import re
+from datetime import datetime
+import pytz
 import pandas as pd
+import numpy as np
+import streamlit as st
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
-import re, time
-from datetime import datetime
-from zoneinfo import ZoneInfo
+from twelvedata import TDClient
+from gnews import GNews
+from groq import Groq
 
-st.set_page_config(page_title="Bot Híbrido IA en Vivo", page_icon="📈", layout="wide")
-st.title("📈 Bot Híbrido en Tiempo Real (XAU/USD Spot + IA)")
+# ==========================================
+# 1. CONFIGURACIÓN DE PÁGINA
+# ==========================================
+st.set_page_config(
+    page_title="Bot Híbrido en Tiempo Real (XAU/USD Spot + IA)",
+    page_icon="📈",
+    layout="wide"
+)
 
-with st.sidebar:
-    st.header("⚙️ Configuración")
-    clave_groq = st.text_input("1. Clave Groq IA (gsk_...):", value=st.secrets.get("GROQ_API_KEY", ""), type="password")
-    clave_td = st.text_input("2. Clave Twelve Data:", value=st.secrets.get("TWELVEDATA_API_KEY", ""), type="password")
-    activo = st.selectbox("Activo Spot:", ["XAU/USD (Oro Spot)", "BTC/USD (Bitcoin)", "EUR/USD (Euro/Dólar)"])
-    temporalidad = st.selectbox("Temporalidad:", ["5min (5 min)", "15min (15 min)", "1h (1 Hora)", "1day (Diario)"])
-    st.divider()
-    modo_vivo = st.toggle("⚡ Actualizar vela en vivo (30s)", value=False)
-    ejecutar = st.button("🚀 Analizar Ahora", use_container_width=True)
+# ==========================================
+# 2. BARRA LATERAL (CONFIGURACIÓN Y CLAVES)
+# ==========================================
+st.sidebar.header("⚙️ Configuración")
 
-simbolo = activo.split(" ")[0]
-nombre = activo.split("(")[1].replace(")", "")
-intervalo = temporalidad.split(" ")[0]
+groq_default = st.secrets.get("GROQ_API_KEY", "") if "GROQ_API_KEY" in st.secrets else ""
+td_default = st.secrets.get("TWELVEDATA_API_KEY", "") if "TWELVEDATA_API_KEY" in st.secrets else ""
 
-@st.cache_data(ttl=900, show_spinner=False)
-def analizar_ia(api_key, nom, sim):
-    ia = Groq(api_key=api_key)
-    noticias = GNews(language='en', country='US', period='1d', max_results=5).get_news(f"{nom} price market")
-    titulares = [n['title'] for n in noticias if 'title' in n]
-    texto = "\n".join([f"{i+1}. {t}" for i, t in enumerate(titulares)])
-    prompt = f"Analista de {nom} ({sim}). Evalúa hoy:\n{texto}\nResponde SOLO 2 líneas:\nPUNTAJE: [-1.00 a +1.00]\nRAZON: [frase corta en español]"
-    mods = [m.id for m in ia.models.list().data if any(p in m.id.lower() for p in ["llama", "qwen", "gemma", "deepseek"]) and "guard" not in m.id.lower()]
-    for mod in mods:
-        try:
-            resp = ia.chat.completions.create(messages=[{"role": "user", "content": prompt}], model=mod).choices[0].message.content
-            p = re.search(r"PUNTAJE:\s*([-+]?\d*\.\d+|\d+)", resp)
-            r = re.search(r"RAZON:\s*(.*)", resp)
-            return mod, (float(p.group(1)) if p else 0.0), (r.group(1) if r else resp), titulares
-        except Exception:
-            continue
-    return None, 0.0, "Error en Groq", []
+clave_groq = st.sidebar.text_input("1. Clave Groq IA (gsk_...):", value=groq_default, type="password")
+clave_td = st.sidebar.text_input("2. Clave Twelve Data:", value=td_default, type="password")
 
-@st.cache_data(ttl=60, show_spinner=False)
-def velas_base(sim, interv, api_key):
-    df = TDClient(apikey=api_key).time_series(symbol=sim, interval=interv, outputsize=100).as_pandas()
-    return df.sort_index() if df is not None and not df.empty else pd.DataFrame()
+activos = {
+    "XAU/USD (Oro Spot)": ("XAU/USD", "Gold"),
+    "BTC/USD (Bitcoin)": ("BTC/USD", "Bitcoin"),
+    "EUR/USD (Euro/Dólar)": ("EUR/USD", "EUR USD")
+}
+seleccion_activo = st.sidebar.selectbox("Activo Spot:", list(activos.keys()))
+simbolo, nombre = activos[seleccion_activo]
 
-def vela_viva(sim, interv, api_key):
+temporalidades = {
+    "5min (5 min)": "5min",
+    "15min (15 min)": "15min",
+    "1h (1 hora)": "1h"
+}
+seleccion_tf = st.sidebar.selectbox("Temporalidad:", list(temporalidades.keys()))
+intervalo = temporalidades[seleccion_tf]
+
+auto_refresh = st.sidebar.toggle("⚡ Actualizar vela en vivo (30s)", value=True)
+st.sidebar.button("🔎 Analizar Ahora")
+
+# ==========================================
+# 3. FUNCIÓN DE ANÁLISIS DE NOTICIAS CON GROQ IA
+# ==========================================
+@st.cache_data(ttl=300, show_spinner=False)
+def analizar_ia(api_key, nombre_activo, simbolo_activo):
+    if not api_key:
+        return "Sin clave", 0.0, "Ingresa tu API Key de Groq en la barra lateral.", []
+
     try:
-        df = velas_base(sim, interv, api_key).copy()
-        if df.empty: return pd.DataFrame(), "Sin datos de velas"
-        pv = float(TDClient(apikey=api_key).price(symbol=sim).as_json()["price"])
-        idx = df.index[-1]
-        df.loc[idx, 'close'] = pv
-        df.loc[idx, 'high'] = max(df.loc[idx, 'high'], pv)
-        df.loc[idx, 'low'] = min(df.loc[idx, 'low'], pv)
-        return df, None
+        ia = Groq(api_key=api_key)
+        modelos_preferidos = [
+            "llama-3.3-70b-versatile",
+            "llama-3.1-8b-instant",
+            "llama3-70b-8192",
+            "gemma2-9b-it"
+        ]
+        disponibles = [m.id for m in ia.models.list().data]
+        modelo_elegido = next((m for m in modelos_preferidos if m in disponibles), disponibles[0])
+
+        gn = GNews(language="en", country="US", period="1d", max_results=8)
+        noticias = gn.get_news(f"{nombre_activo} {simbolo_activo} price Federal Reserve USD")
+        if not noticias:
+            gn = GNews(language="en", country="US", period="2d", max_results=8)
+            noticias = gn.get_news(f"{nombre_activo} Federal Reserve interest rates market")
+
+        titulares = [n["title"] for n in noticias] if noticias else ["No hay titulares macroeconómicos recientes."]
+        texto_titulares = "\n".join([f"- {t}" for t in titulares])
+
+        prompt = f"""Eres un analista cuantitativo financiero. NO necesitas acceso a internet ni precios en tiempo real.
+Evalúa el sentimiento fundamental para {nombre_activo} ({simbolo_activo}) basándote EXCLUSIVAMENTE en los siguientes titulares proporcionados:
+
+{texto_titulares}
+
+Reglas:
+- Si las noticias favorecen la subida del activo (ej. para oro: recortes de tasas de la Fed, USD débil, tensión geopolítica, inflación alta), sentimiento positivo (+0.30 a +1.00).
+- Si perjudican al activo (ej. para oro: Fed sube o mantiene tasas altas, USD fuerte, empleo sólido en EE.UU.), sentimiento negativo (-0.30 a -1.00).
+- Si son mixtas o neutrales, cercano a 0.00.
+
+Responde ÚNICAMENTE con un objeto JSON válido, sin texto adicional:
+{{"sentimiento": -0.45, "razon": "Explicación breve en español de máximo 15 palabras"}}"""
+
+        respuesta = ia.chat.completions.create(
+            model=modelo_elegido,
+            messages=[{"role": "user", "content": prompt}],
+            temperature=0.1,
+            max_tokens=150
+        )
+
+        contenido = respuesta.choices[0].message.content.strip()
+        match = re.search(r"\{.*\}", contenido, re.DOTALL)
+        if match:
+            datos = json.loads(match.group())
+            return (
+                modelo_elegido,
+                float(datos.get("sentimiento", 0.0)),
+                datos.get("razon", "Análisis completado."),
+                titulares
+            )
+
+        return modelo_elegido, 0.0, "No se pudo interpretar el JSON de IA.", titulares
+
     except Exception as e:
-        return pd.DataFrame(), str(e)
+        return "Error IA", 0.0, f"Aviso API Groq: {str(e)[:80]}", []
 
-def boton_senal(color, txt_color, titulo, sub, det=""):
-    st.markdown(f'<div style="background:{color};color:{txt_color};padding:18px;border-radius:12px;text-align:center;margin:12px 0"><div style="font-size:24px;font-weight:800">{titulo}</div><div style="font-size:15px;margin-top:4px">{sub}</div><div style="font-size:15px;margin-top:8px;font-weight:700">{det}</div></div>', unsafe_allow_html=True)
+# ==========================================
+# 4. FUNCIÓN DE DATOS EN VIVO (TWELVE DATA)
+# ==========================================
+def obtener_datos_mercado(api_key, simbolo_activo, tf):
+    if not api_key:
+        return None, None
 
-if ejecutar or modo_vivo:
-    if not clave_groq.strip() or not clave_td.strip():
-        st.warning("⚠️ Ingresa ambas claves en la barra izquierda.")
-        st.stop()
+    td = TDClient(apikey=api_key)
+    ts = td.time_series(symbol=simbolo_activo, interval=tf, outputsize=80).as_pandas()
+    if ts is None or ts.empty:
+        return None, None
 
-    hora_rd = datetime.now(ZoneInfo("America/Santo_Domingo")).strftime("%I:%M:%S %p")
-    st.caption(f"⚡ **Tick en vivo:** `{hora_rd}` (Hora RD) | {'🔄 Actualizando cada 30s' if modo_vivo else 'Manual'}")
+    df = ts.iloc[::-1].copy()
+    df.index = pd.to_datetime(df.index)
 
-    df, err = vela_viva(simbolo, intervalo, clave_td.strip())
-    if err or df.empty:
-        st.error(f"⚠️ Error Twelve Data: {err}")
-        st.stop()
+    try:
+        precio_vivo_resp = td.price(symbol=simbolo_activo).as_json()
+        precio_vivo = float(precio_vivo_resp["price"])
+        df.iloc[-1, df.columns.get_loc("close")] = precio_vivo
+        if precio_vivo > df["high"].iloc[-1]:
+            df.iloc[-1, df.columns.get_loc("high")] = precio_vivo
+        if precio_vivo < df["low"].iloc[-1]:
+            df.iloc[-1, df.columns.get_loc("low")] = precio_vivo
+    except Exception:
+        precio_vivo = float(df["close"].iloc[-1])
 
-    mod, sent, razon, titulares = analizar_ia(clave_groq.strip(), nombre, simbolo)
-    if not mod:
-        st.error("⚠️ Error al conectar con Groq.")
-        st.stop()
+    # Indicadores técnicos
+    df["EMA9"] = df["close"].ewm(span=9, adjust=False).mean()
+    df["EMA21"] = df["close"].ewm(span=21, adjust=False).mean()
 
-    df['EMA9'] = df['close'].rolling(9).mean()
-    df['EMA21'] = df['close'].rolling(21).mean()
-    d = df['close'].diff()
-    df['RSI'] = 100 - (100 / (1 + (d.where(d > 0, 0).rolling(14).mean() / (-d.where(d < 0, 0)).rolling(14).mean())))
+    delta = df["close"].diff()
+    ganancia = delta.clip(lower=0).ewm(alpha=1 / 14, adjust=False).mean()
+    perdida = (-delta.clip(upper=0)).ewm(alpha=1 / 14, adjust=False).mean()
+    rs = ganancia / perdida
+    df["RSI"] = 100 - (100 / (1 + rs))
 
-    precio, rsi = float(df['close'].iloc[-1]), float(df['RSI'].iloc[-1])
-    alcista = float(df['EMA9'].iloc[-1]) > float(df['EMA21'].iloc[-1])
-    df_g = df.tail(80)
+    return df, precio_vivo
 
-    c1, c2, c3, c4 = st.columns(4)
-    c1.metric("Precio Spot Vivo", f"${precio:,.2f}")
-    c2.metric(f"Tendencia ({intervalo})", "ALCISTA 📈" if alcista else "BAJISTA 📉")
-    c3.metric("Sentimiento IA", f"{sent:+.2f}")
-    c4.metric("RSI (14)", f"{rsi:.1f}")
-    st.info(f"**IA ({mod}):** {razon}")
+# ==========================================
+# 5. INTERFAZ PRINCIPAL
+# ==========================================
+rd_tz = pytz.timezone("America/Santo_Domingo")
+hora_rd = datetime.now(rd_tz).strftime("%I:%M:%S %p")
 
-    riesgo = 0.0025 if intervalo in ["5min", "15min", "1h"] else 0.015
-    if alcista and sent >= 0.30 and rsi < 70:
-        boton_senal("#0066FF", "#FFF", "🔵 ENTRAR A COMPRAR (LONG)", "Tendencia + Noticias + RSI alineados", f"Entrada: ${precio:,.2f} | SL: ${precio*(1-riesgo):,.2f} | TP: ${precio*(1+riesgo*2):,.2f}")
-    elif not alcista and sent <= -0.30 and rsi > 30:
-        boton_senal("#00A859", "#FFF", "🟢 ENTRAR A VENDER (SHORT)", "Tendencia + Noticias + RSI alineados", f"Entrada: ${precio:,.2f} | SL: ${precio*(1+riesgo):,.2f} | TP: ${precio*(1-riesgo*2):,.2f}")
-    else:
-        boton_senal("#FFC107", "#111", "🟡 ESPERAR — SIN SEÑAL CLARA", "Esperando alineación de tendencia, RSI y sentimiento (±0.30)")
+st.title(f"📈 Bot Híbrido en Tiempo Real ({simbolo} Spot + IA)")
+st.caption(f"⚡ Tick en vivo: **{hora_rd}** (Hora RD) | Actualizando cada 30s")
 
-    fig = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.08, row_heights=[0.7, 0.3])
-    fig.add_trace(go.Candlestick(x=df_g.index, open=df_g['open'], high=df_g['high'], low=df_g['low'], close=df_g['close'], name="Spot"), row=1, col=1)
-    fig.add_trace(go.Scatter(x=df_g.index, y=df_g['EMA9'], name="EMA 9", line=dict(color='#2ca02c')), row=1, col=1)
-    fig.add_trace(go.Scatter(x=df_g.index, y=df_g['EMA21'], name="EMA 21", line=dict(color='#ff7f0e')), row=1, col=1)
-    fig.add_trace(go.Scatter(x=df_g.index, y=df_g['RSI'], name="RSI", line=dict(color='#9467bd')), row=2, col=1)
-    fig.add_hline(y=70, line_dash="dash", line_color="red", row=2, col=1)
-    fig.add_hline(y=30, line_dash="dash", line_color="green", row=2, col=1)
-    fig.update_layout(xaxis_rangeslider_visible=False, height=620)
-    st.plotly_chart(fig, use_container_width=True)
+if not clave_td:
+    st.warning("👈 Ingresa tu clave de **Twelve Data** en la barra lateral para cargar el gráfico en vivo.")
+    st.stop()
 
-    with st.expander("📰 Titulares analizados"):
-        for t in titulares: st.write(f"- {t}")
+df, precio_actual = obtener_datos_mercado(clave_td.strip(), simbolo, intervalo)
 
-    if modo_vivo:
-        time.sleep(30)
-        st.rerun()
+if df is None:
+    st.error("No se pudieron obtener velas de Twelve Data. Verifica tu clave o espera unos segundos.")
+    st.stop()
+
+mod, sent, razon, titulares = analizar_ia(clave_groq.strip(), nombre, simbolo)
+
+ema9_actual = df["EMA9"].iloc[-1]
+ema21_actual = df["EMA21"].iloc[-1]
+rsi_actual = df["RSI"].iloc[-1]
+tendencia_alcista = ema9_actual > ema21_actual
+
+# Métricas superiores
+col1, col2, col3, col4 = st.columns(4)
+col1.metric("Precio Spot Vivo", f"${precio_actual:,.2f}")
+col2.metric(f"Tendencia ({intervalo})", "ALCISTA 📈" if tendencia_alcista else "BAJISTA 📉")
+col3.metric("Sentimiento IA", f"{sent:+.2f}")
+col4.metric("RSI (14)", f"{rsi_actual:.1f}")
+
+st.info(f"**IA ({mod}):** {razon}")
+
+# ==========================================
+# 6. BANNERS DE SEÑAL Y GESTIÓN DE RIESGO (1:2)
+# ==========================================
+if tendencia_alcista and sent >= 0.30 and rsi_actual < 70:
+    sl = precio_actual * (1 - 0.0025)
+    tp = precio_actual * (1 + 0.0050)
+    st.info(
+        f"🔵 **ENTRAR A COMPRAR (LONG)** — Alineación alcista confirmada | "
+        f"**Entrada:** `${precio_actual:,.2f}` | **SL (0.25%):** `${sl:,.2f}` | **TP (0.50%):** `${tp:,.2f}`"
+    )
+elif (not tendencia_alcista) and sent <= -0.30 and rsi_actual > 30:
+    sl = precio_actual * (1 + 0.0025)
+    tp = precio_actual * (1 - 0.0050)
+    st.success(
+        f"🟢 **ENTRAR A VENDER (SHORT)** — Alineación bajista confirmada | "
+        f"**Entrada:** `${precio_actual:,.2f}` | **SL (0.25%):** `${sl:,.2f}` | **TP (0.50%):** `${tp:,.2f}`"
+    )
+else:
+    st.warning("🟡 **ESPERAR — SIN SEÑAL CLARA** — Esperando alineación de tendencia, RSI y sentimiento (±0.30)")
+
+# ==========================================
+# 7. GRÁFICO DOBLE EN PLOTLY (VELAS + EMAs + RSI)
+# ==========================================
+fig = make_subplots(
+    rows=2,
+    cols=1,
+    shared_xaxes=True,
+    vertical_spacing=0.06,
+    row_heights=[0.72, 0.28]
+)
+
+fig.add_trace(
+    go.Candlestick(
+        x=df.index,
+        open=df["open"],
+        high=df["high"],
+        low=df["low"],
+        close=df["close"],
+        name="Spot"
+    ),
+    row=1,
+    col=1
+)
+fig.add_trace(go.Scatter(x=df.index, y=df["EMA9"], line=dict(color="#2962FF", width=1.5), name="EMA 9"), row=1, col=1)
+fig.add_trace(go.Scatter(x=df.index, y=df["EMA21"], line=dict(color="#FF6D00", width=1.5), name="EMA 21"), row=1, col=1)
+
+fig.add_trace(go.Scatter(x=df.index, y=df["RSI"], line=dict(color="#7E57C2", width=1.5), name="RSI"), row=2, col=1)
+fig.add_hline(y=70, line_dash="dash", line_color="red", row=2, col=1)
+fig.add_hline(y=30, line_dash="dash", line_color="green", row=2, col=1)
+
+fig.update_layout(
+    height=560,
+    xaxis_rangeslider_visible=False,
+    margin=dict(l=10, r=10, t=20, b=10)
+)
+st.plotly_chart(fig, use_container_width=True)
+
+with st.expander("📰 Ver titulares analizados por Groq IA"):
+    for t in titulares:
+        st.write(f"- {t}")
+
+if auto_refresh:
+    time.sleep(30)
+    st.rerun()
