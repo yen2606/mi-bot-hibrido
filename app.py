@@ -49,7 +49,8 @@ seleccion_tf = st.sidebar.selectbox("Temporalidad:", list(temporalidades.keys())
 intervalo = temporalidades[seleccion_tf]
 
 auto_refresh = st.sidebar.toggle("⚡ Actualizar vela en vivo (30s)", value=True)
-st.sidebar.button("🔎 Analizar Ahora")
+if st.sidebar.button("🔎 Analizar Ahora"):
+    st.cache_data.clear()
 
 # ==========================================
 # 3. FUNCIÓN DE ANÁLISIS DE NOTICIAS CON GROQ IA
@@ -61,14 +62,15 @@ def analizar_ia(api_key, nombre_activo, simbolo_activo):
 
     try:
         ia = Groq(api_key=api_key)
-        modelos_preferidos = [
-            "llama-3.3-70b-versatile",
-            "llama-3.1-8b-instant",
-            "llama3-70b-8192",
-            "gemma2-9b-it"
+        excluidos = ("whisper", "orpheus", "playai", "guard", "tts", "audio", "vision")
+        disponibles = [
+            m.id for m in ia.models.list().data
+            if not any(x in m.id.lower() for x in excluidos)
         ]
-        disponibles = [m.id for m in ia.models.list().data]
-        modelo_elegido = next((m for m in modelos_preferidos if m in disponibles), disponibles[0])
+        modelo_elegido = next(
+            (m for m in disponibles if "llama-3.3" in m.lower() or "llama-3.1" in m.lower()),
+            next((m for m in disponibles if "llama" in m.lower() or "gemma" in m.lower()), disponibles[0])
+        )
 
         gn = GNews(language="en", country="US", period="1d", max_results=8)
         noticias = gn.get_news(f"{nombre_activo} {simbolo_activo} price Federal Reserve USD")
@@ -113,7 +115,7 @@ Responde ÚNICAMENTE con un objeto JSON válido, sin texto adicional:
         return modelo_elegido, 0.0, "No se pudo interpretar el JSON de IA.", titulares
 
     except Exception as e:
-        return "Error IA", 0.0, f"Aviso API Groq: {str(e)[:80]}", []
+        return "Error IA", 0.0, f"Aviso API Groq: {str(e)[:100]}", []
 
 # ==========================================
 # 4. FUNCIÓN DE DATOS EN VIVO (TWELVE DATA)
