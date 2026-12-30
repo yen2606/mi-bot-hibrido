@@ -19,10 +19,7 @@ st.set_page_config(
 
 RD_TZ = ZoneInfo("America/Santo_Domingo")
 
-# Modelos preferidos, en orden. Si Groq retira uno, se prueba el siguiente.
 MODELOS_PREFERIDOS = ["openai/gpt-oss-120b", "openai/gpt-oss-20b"]
-
-# Cada actualizacion gasta 1 credito de Twelve Data: 120s = 720 al dia (limite gratis: 800)
 REFRESCO_SEG = 120
 
 ACTIVOS = {
@@ -50,11 +47,10 @@ TEMPORALIDADES = {
 def leer_secreto(nombre):
     try:
         return st.secrets.get(nombre, "")
-    except Exception:  # no existe secrets.toml
+    except Exception:
         return ""
 
 
-# Los errores se lanzan como excepcion: asi st.cache_data NO los guarda en cache
 @st.cache_data(ttl=600, show_spinner=False)
 def analizar_ia(api_key, nombre_activo, simbolo_activo, consulta):
     noticias = []
@@ -106,7 +102,7 @@ def descargar_velas(api_key, simbolo_activo, tf):
     df = td.time_series(
         symbol=simbolo_activo,
         interval=tf,
-        outputsize=200,  # historial suficiente para estabilizar EMA y RSI
+        outputsize=200,
         timezone="America/Santo_Domingo",
     ).as_pandas()
     if df is None or df.empty:
@@ -138,16 +134,27 @@ def calcular_indicadores(df):
     return df
 
 
-def evaluar_senal(vela, precio, sent):
-    """Devuelve (senal, stop_loss, take_profit) usando una vela YA CERRADA."""
+def evaluar_senal(vela, vela_previa, precio, sent):
+    """Devuelve (senal, stop_loss, take_profit) evitando entradas contra retrocesos."""
     riesgo = 1.5 * vela["ATR"]
-    if vela["EMA9"] > vela["EMA21"] and sent >= 0.30 and vela["RSI"] < 70:
+
+    alcista_alineado = (
+        precio > vela["EMA9"]
+        and vela["close"] > vela["EMA9"]
+        and vela["EMA9"] > vela["EMA21"]
+    )
+    if alcista_alineado and sent >= 0.30 and 52 < vela["RSI"] < 70 and vela["RSI"] > vela_previa["RSI"]:
         return "COMPRA", precio - riesgo, precio + 2 * riesgo
-    if vela["EMA9"] < vela["EMA21"] and sent <= -0.30 and vela["RSI"] > 30:
+
+    bajista_alineado = (
+        precio < vela["EMA9"]
+        and vela["close"] < vela["EMA9"]
+        and vela["EMA9"] < vela["EMA21"]
+    )
+    if bajista_alineado and sent <= -0.30 and 30 < vela["RSI"] < 48 and vela["RSI"] < vela_previa["RSI"]:
         return "VENTA", precio + riesgo, precio - 2 * riesgo
+
     return "ESPERAR", None, None
-
-
 def mensaje_error_mercado(e):
     texto = str(e)
     bajo = texto.lower()
@@ -180,7 +187,7 @@ if not clave_td:
 @st.fragment(run_every=REFRESCO_SEG if auto_refresh else None)
 def panel():
     ahora = datetime.now(RD_TZ)
-    st.caption(f"Ultima revision: **{ahora:%I:%M:%S %p}** (Hora RD) | Señales solo con velas cerradas")
+    st.caption(f"Ultima revision: **{ahora:%I:%M:%S %p}** (Hora RD) | Señales solo con velas cerradas y confirmacion de precio")
 
     try:
         df = calcular_indicadores(descargar_velas(clave_td, activo["simbolo"], intervalo))
@@ -195,6 +202,7 @@ def panel():
         st.warning("No hay suficientes velas cerradas para calcular la señal.")
         return
     vela = cerradas.iloc[-1]
+    vela_previa = cerradas.iloc[-2]
     precio = float(df["close"].iloc[-1])
     atrasado = ahora_naive - df.index[-1] > 2 * duracion
 
@@ -214,20 +222,27 @@ def panel():
     def fmt(x):
         return f"{x:,.{dec}f}"
 
+    if precio > vela["EMA9"] and vela["EMA9"] > vela["EMA21"]:
+        estado_tendencia = "ALCISTA 📈"
+    elif precio < vela["EMA9"] and vela["EMA9"] < vela["EMA21"]:
+        estado_tendencia = "BAJISTA 📉"
+    else:
+        estado_tendencia = "RETROCESO ⏸️"
+
     col1, col2, col3, col4 = st.columns(4)
     col1.metric("Ultimo precio", fmt(precio))
-    col2.metric(f"Tendencia ({intervalo})", "ALCISTA 📈" if vela["EMA9"] > vela["EMA21"] else "BAJISTA 📉")
+    col2.metric(f"Tendencia ({intervalo})", estado_tendencia)
     col3.metric("Sentimiento IA", f"{sent:+.2f}" if ia_ok else "N/D")
     col4.metric("RSI (14)", f"{vela['RSI']:.1f}")
     st.info(f"**IA ({modelo}):** {razon}")
 
-    senal, sl, tp = evaluar_senal(vela, precio, sent)
+    senal, sl, tp = evaluar_senal(vela, vela_previa, precio, sent)
     if atrasado:
         st.warning(f"⏸️ **SIN SEÑAL** — Mercado cerrado o datos atrasados (ultima vela: {df.index[-1]:%d/%m %I:%M %p}).")
     elif not ia_ok:
         st.warning("🟡 **SIN SEÑAL** — El analisis de IA no esta disponible.")
     elif senal == "ESPERAR":
-        st.warning("🟡 **ESPERAR** — Sin alineacion de tendencia, RSI y sentimiento (±0.30)")
+        st.warning("🟡 **ESPERAR** — Precio en retroceso o sin alineacion estricta entre EMAs, impulso RSI y sentimiento IA")
     else:
         caja = st.success if senal == "COMPRA" else st.error
         icono = "🟢 **POSIBLE COMPRA (LONG)**" if senal == "COMPRA" else "🔴 **POSIBLE VENTA (SHORT)**"
@@ -249,7 +264,7 @@ def panel():
         height=560,
         xaxis_rangeslider_visible=False,
         margin=dict(l=10, r=10, t=20, b=10),
-        uirevision=f"{activo['simbolo']}-{intervalo}",  # conserva el zoom al actualizar
+        uirevision=f"{activo['simbolo']}-{intervalo}",
     )
     st.plotly_chart(fig)
 
