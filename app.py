@@ -27,6 +27,10 @@ ACTIVOS = {
         "simbolo": "XAU/USD", "nombre": "Gold", "decimales": 2,
         "noticias": "gold price Federal Reserve",
     },
+    "NASDAQ 100 (QQQ)": {
+        "simbolo": "QQQ", "nombre": "Nasdaq 100 Tech Index", "decimales": 2,
+        "noticias": "Nasdaq 100 tech stocks Federal Reserve",
+    },
     "BTC/USD (Bitcoin)": {
         "simbolo": "BTC/USD", "nombre": "Bitcoin", "decimales": 2,
         "noticias": "Bitcoin price",
@@ -43,13 +47,11 @@ TEMPORALIDADES = {
     "1h (1 hora)": ("1h", 60),
 }
 
-
 def leer_secreto(nombre):
     try:
         return st.secrets.get(nombre, "")
     except Exception:
         return ""
-
 
 @st.cache_data(ttl=600, show_spinner=False)
 def analizar_ia(api_key, nombre_activo, simbolo_activo, consulta):
@@ -95,7 +97,6 @@ def analizar_ia(api_key, nombre_activo, simbolo_activo, consulta):
             ultimo_error = e
     raise RuntimeError(f"Ningun modelo respondio: {ultimo_error}")
 
-
 @st.cache_data(ttl=REFRESCO_SEG - 10, show_spinner=False)
 def descargar_velas(api_key, simbolo_activo, tf):
     td = TDClient(apikey=api_key)
@@ -109,7 +110,6 @@ def descargar_velas(api_key, simbolo_activo, tf):
         raise ValueError("No se recibieron velas.")
     df.index = pd.to_datetime(df.index)
     return df.sort_index()
-
 
 def calcular_indicadores(df):
     df = df.copy()
@@ -132,7 +132,6 @@ def calcular_indicadores(df):
     ).max(axis=1)
     df["ATR"] = rango.ewm(alpha=1 / 14, adjust=False).mean()
     return df
-
 
 def evaluar_senal(vela, vela_previa, precio, sent):
     """Devuelve (senal, stop_loss, take_profit) evitando entradas contra retrocesos."""
@@ -164,7 +163,6 @@ def mensaje_error_mercado(e):
         return "⏳ Limite diario de Twelve Data alcanzado. Se reinicia a las 8:00 PM RD (00:00 UTC)."
     return f"⚠️ Aviso de Twelve Data: {texto[:150]}"
 
-
 # ---------------- Interfaz ----------------
 st.sidebar.header("⚙️ Configuracion")
 clave_groq = st.sidebar.text_input("1. Clave Groq IA (gsk_...):", value=leer_secreto("GROQ_API_KEY"), type="password").strip()
@@ -182,7 +180,6 @@ st.title(f"📈 Bot Hibrido en Tiempo Real ({activo['simbolo']} Spot + IA)")
 if not clave_td:
     st.warning("👈 Ingresa tu clave de **Twelve Data** en la barra lateral para cargar el grafico.")
     st.stop()
-
 
 @st.fragment(run_every=REFRESCO_SEG if auto_refresh else None)
 def panel():
@@ -273,6 +270,5 @@ def panel():
             st.text(f"- {t}")
 
     st.caption("Herramienta informativa: no envia ordenes y la estrategia no esta probada con datos historicos.")
-
 
 panel()
